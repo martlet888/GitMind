@@ -122,17 +122,27 @@ cp config.example.json config.json
 npm test
 ```
 
-### 启动开发模式
+### 启动 MCP 服务器
 
 ```bash
+# 生产模式
+npm start
+
+# 开发模式（带文件监听）
 npm run dev
 ```
 
-### 启动服务器
+### 启动 HTTP API 服务器
+
+为了方便外部访问和测试，我们还提供了 HTTP API 服务器：
 
 ```bash
-npm start
+npm run http
 ```
+
+HTTP 服务器默认运行在 http://localhost:3000
+
+有关 HTTP API 的详细使用说明，请参阅 [API.md](file:///workspace/API.md)
 
 ## 注意事项
 
