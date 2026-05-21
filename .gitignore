@@ -3,3 +3,6 @@ node_modules/
 *.log
 .vscode/
 .idea/
+config.json
+src/__tests__/test-knowledge-base/
+src/__tests__/test-config.json

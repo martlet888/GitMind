@@ -5,14 +5,22 @@
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
-    "dev": "node --watch src/server.js"
+    "dev": "node --watch src/server.js",
+    "test": "jest"
   },
-  "keywords": ["mcp", "knowledge-base", "ide"],
+  "keywords": [
+    "mcp",
+    "knowledge-base",
+    "ide"
+  ],
   "author": "",
   "license": "MIT",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.0.0",
     "fs-extra": "^11.2.0",
     "path": "^0.12.7"
+  },
+  "devDependencies": {
+    "jest": "^30.4.2"
   }
 }

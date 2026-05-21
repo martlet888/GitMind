@@ -8,11 +8,15 @@ const {
   ListResourcesRequestSchema,
   ReadResourceRequestSchema,
 } = require('@modelcontextprotocol/sdk/types.js');
-const fs = require('fs-extra');
 const path = require('path');
+const KnowledgeService = require('./knowledgeService');
+const ConfigManager = require('./configManager');
 
-const KNOWLEDGE_BASE_PATH = path.resolve(__dirname, '..');
-const CATEGORIES = ['daily-logs', 'meeting-records', 'project-ideas', 'tech-notes'];
+const configManager = new ConfigManager();
+const knowledgeBasePath = configManager.getKnowledgeBasePath();
+const categories = configManager.getCategories();
+const knowledgeService = new KnowledgeService(knowledgeBasePath, categories);
+const CATEGORIES = knowledgeService.categories;
 
 const server = new Server(
   {
@@ -26,17 +30,6 @@ const server = new Server(
     },
   }
 );
-
-function getCategoryPath(category) {
-  return path.join(KNOWLEDGE_BASE_PATH, category);
-}
-
-function ensureCategoryExists(category) {
-  const categoryPath = getCategoryPath(category);
-  if (!fs.existsSync(categoryPath)) {
-    fs.mkdirSync(categoryPath, { recursive: true });
-  }
-}
 
 server.setRequestHandler(ListToolsRequestSchema, async () => {
   return {
@@ -155,8 +148,55 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
               description: 'Optional category to limit search',
               enum: CATEGORIES,
             },
+            useRegex: {
+              type: 'boolean',
+              description: 'Use regular expression for search',
+              default: false,
+            },
+            sortByRelevance: {
+              type: 'boolean',
+              description: 'Sort results by relevance',
+              default: true,
+            },
           },
           required: ['query'],
+        },
+      },
+      {
+        name: 'get_config',
+        description: 'Get current configuration',
+        inputSchema: {
+          type: 'object',
+          properties: {},
+          required: [],
+        },
+      },
+      {
+        name: 'add_category',
+        description: 'Add a new knowledge category',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            category: {
+              type: 'string',
+              description: 'Name of the new category',
+            },
+          },
+          required: ['category'],
+        },
+      },
+      {
+        name: 'remove_category',
+        description: 'Remove an existing knowledge category',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            category: {
+              type: 'string',
+              description: 'Name of the category to remove',
+            },
+          },
+          required: ['category'],
         },
       },
     ],
@@ -169,9 +209,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   try {
     switch (name) {
       case 'create_knowledge_item': {
-        ensureCategoryExists(args.category);
-        const filePath = path.join(getCategoryPath(args.category), args.filename);
-        await fs.writeFile(filePath, args.content, 'utf8');
+        const result = await knowledgeService.createItem(args.category, args.filename, args.content);
         return {
           content: [
             {
@@ -183,21 +221,19 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case 'read_knowledge_item': {
-        const filePath = path.join(getCategoryPath(args.category), args.filename);
-        const content = await fs.readFile(filePath, 'utf8');
+        const result = await knowledgeService.readItem(args.category, args.filename);
         return {
           content: [
             {
               type: 'text',
-              text: content,
+              text: result.content,
             },
           ],
         };
       }
 
       case 'update_knowledge_item': {
-        const filePath = path.join(getCategoryPath(args.category), args.filename);
-        await fs.writeFile(filePath, args.content, 'utf8');
+        await knowledgeService.updateItem(args.category, args.filename, args.content);
         return {
           content: [
             {
@@ -209,8 +245,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case 'delete_knowledge_item': {
-        const filePath = path.join(getCategoryPath(args.category), args.filename);
-        await fs.unlink(filePath);
+        await knowledgeService.deleteItem(args.category, args.filename);
         return {
           content: [
             {
@@ -222,48 +257,67 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case 'list_knowledge_items': {
-        const categoryPath = getCategoryPath(args.category);
-        const files = await fs.readdir(categoryPath);
-        const knowledgeItems = files.filter(file => file !== '.gitkeep');
+        const result = await knowledgeService.listItems(args.category);
         return {
           content: [
             {
               type: 'text',
-              text: JSON.stringify(knowledgeItems, null, 2),
+              text: JSON.stringify(result.items, null, 2),
             },
           ],
         };
       }
 
       case 'search_knowledge': {
-        const categories = args.category ? [args.category] : CATEGORIES;
-        const results = [];
-
-        for (const category of categories) {
-          const categoryPath = getCategoryPath(category);
-          const files = await fs.readdir(categoryPath);
-
-          for (const file of files) {
-            if (file === '.gitkeep') continue;
-
-            const filePath = path.join(categoryPath, file);
-            const content = await fs.readFile(filePath, 'utf8');
-
-            if (content.toLowerCase().includes(args.query.toLowerCase())) {
-              results.push({
-                category,
-                filename: file,
-                preview: content.substring(0, 200) + (content.length > 200 ? '...' : ''),
-              });
-            }
-          }
-        }
-
+        const result = await knowledgeService.searchKnowledge(args.query, args.category, {
+          useRegex: args.useRegex,
+          sortByRelevance: args.sortByRelevance
+        });
         return {
           content: [
             {
               type: 'text',
-              text: JSON.stringify(results, null, 2),
+              text: JSON.stringify(result.results, null, 2),
+            },
+          ],
+        };
+      }
+
+      case 'get_config': {
+        const config = configManager.getConfig();
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify(config, null, 2),
+            },
+          ],
+        };
+      }
+
+      case 'add_category': {
+        const categories = configManager.addCategory(args.category);
+        // 更新服务实例
+        knowledgeService.categories = categories;
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `Successfully added category: ${args.category}. Categories: ${JSON.stringify(categories, null, 2)}`,
+            },
+          ],
+        };
+      }
+
+      case 'remove_category': {
+        const categories = configManager.removeCategory(args.category);
+        // 更新服务实例
+        knowledgeService.categories = categories;
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `Successfully removed category: ${args.category}. Categories: ${JSON.stringify(categories, null, 2)}`,
             },
           ],
         };
@@ -286,46 +340,21 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 });
 
 server.setRequestHandler(ListResourcesRequestSchema, async () => {
-  const resources = [];
-
-  for (const category of CATEGORIES) {
-    const categoryPath = getCategoryPath(category);
-    if (!fs.existsSync(categoryPath)) continue;
-
-    const files = await fs.readdir(categoryPath);
-    for (const file of files) {
-      if (file === '.gitkeep') continue;
-
-      resources.push({
-        uri: `knowledge://${category}/${file}`,
-        name: file,
-        description: `${category} knowledge item`,
-        mimeType: 'text/markdown',
-      });
-    }
-  }
-
-  return { resources };
+  const result = await knowledgeService.listAllResources();
+  return { resources: result.resources };
 });
 
 server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
   const uri = request.params.uri;
-  const match = uri.match(/^knowledge:\/\/([^/]+)\/(.+)$/);
-
-  if (!match) {
-    throw new Error(`Invalid knowledge URI: ${uri}`);
-  }
-
-  const [, category, filename] = match;
-  const filePath = path.join(getCategoryPath(category), filename);
-  const content = await fs.readFile(filePath, 'utf8');
+  const { category, filename } = knowledgeService.parseKnowledgeUri(uri);
+  const result = await knowledgeService.readItem(category, filename);
 
   return {
     contents: [
       {
         uri,
         mimeType: 'text/markdown',
-        text: content,
+        text: result.content,
       },
     ],
   };
