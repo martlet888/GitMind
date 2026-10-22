@@ -3,6 +3,14 @@
     "knowledge-base": {
       "command": "node",
       "args": ["/workspace/src/server.js"]
+    },
+    "knowledge-base-http": {
+      "command": "node",
+      "args": ["/workspace/src/server-http.js"],
+      "env": {
+        "PORT": "3000",
+        "HOST": "0.0.0.0"
+      }
     }
   }
 }

@@ -1,18 +1,24 @@
 #!/usr/bin/env node
 
-const { Server } = require('@modelcontextprotocol/sdk/server/index.js');
-const { StdioServerTransport } = require('@modelcontextprotocol/sdk/server/stdio.js');
-const {
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
   ListResourcesRequestSchema,
   ReadResourceRequestSchema,
-} = require('@modelcontextprotocol/sdk/types.js');
-const fs = require('fs-extra');
-const path = require('path');
+} from '@modelcontextprotocol/sdk/types.js';
+import fs from 'fs-extra';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 const KNOWLEDGE_BASE_PATH = path.resolve(__dirname, '..');
 const CATEGORIES = ['daily-logs', 'meeting-records', 'project-ideas', 'tech-notes'];
+const DEFAULT_LIMIT = 20;
+const MAX_LIMIT = 100;
 
 const server = new Server(
   {
@@ -38,11 +44,19 @@ function ensureCategoryExists(category) {
   }
 }
 
+function sanitizePath(filePath, categoryPath) {
+  const resolved = path.resolve(categoryPath, filePath);
+  if (!resolved.startsWith(categoryPath)) {
+    throw new Error('Invalid file path: directory traversal detected');
+  }
+  return resolved;
+}
+
 server.setRequestHandler(ListToolsRequestSchema, async () => {
   return {
     tools: [
       {
-        name: 'create_knowledge_item',
+        name: 'kb_create_knowledge_item',
         description: 'Create a new knowledge item in the specified category',
         inputSchema: {
           type: 'object',
@@ -55,6 +69,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             filename: {
               type: 'string',
               description: 'Filename for the knowledge item (including extension)',
+              pattern: '^[a-zA-Z0-9_\\-\\.]+$',
             },
             content: {
               type: 'string',
@@ -63,9 +78,15 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
           },
           required: ['category', 'filename', 'content'],
         },
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: false,
+          openWorldHint: false,
+        },
       },
       {
-        name: 'read_knowledge_item',
+        name: 'kb_read_knowledge_item',
         description: 'Read a knowledge item from the specified category',
         inputSchema: {
           type: 'object',
@@ -82,10 +103,16 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
           },
           required: ['category', 'filename'],
         },
+        annotations: {
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
       },
       {
-        name: 'update_knowledge_item',
-        description: 'Update an existing knowledge item',
+        name: 'kb_update_knowledge_item',
+        description: 'Update an existing knowledge item in the specified category',
         inputSchema: {
           type: 'object',
           properties: {
@@ -105,10 +132,16 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
           },
           required: ['category', 'filename', 'content'],
         },
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: true,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
       },
       {
-        name: 'delete_knowledge_item',
-        description: 'Delete a knowledge item',
+        name: 'kb_delete_knowledge_item',
+        description: 'Delete a knowledge item from the specified category',
         inputSchema: {
           type: 'object',
           properties: {
@@ -124,10 +157,16 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
           },
           required: ['category', 'filename'],
         },
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: true,
+          idempotentHint: false,
+          openWorldHint: false,
+        },
       },
       {
-        name: 'list_knowledge_items',
-        description: 'List all knowledge items in a category',
+        name: 'kb_list_knowledge_items',
+        description: 'List all knowledge items in a category with pagination support',
         inputSchema: {
           type: 'object',
           properties: {
@@ -136,27 +175,62 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
               description: 'Category to list items from',
               enum: CATEGORIES,
             },
+            limit: {
+              type: 'number',
+              description: `Maximum number of items to return (default: ${DEFAULT_LIMIT}, max: ${MAX_LIMIT})`,
+              minimum: 1,
+              maximum: MAX_LIMIT,
+            },
+            offset: {
+              type: 'number',
+              description: 'Number of items to skip (for pagination)',
+              minimum: 0,
+            },
           },
           required: ['category'],
         },
+        annotations: {
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
       },
       {
-        name: 'search_knowledge',
-        description: 'Search for knowledge items containing specific text',
+        name: 'kb_search_knowledge',
+        description: 'Search for knowledge items containing specific text with pagination',
         inputSchema: {
           type: 'object',
           properties: {
             query: {
               type: 'string',
               description: 'Search query text',
+              minLength: 1,
             },
             category: {
               type: 'string',
               description: 'Optional category to limit search',
               enum: CATEGORIES,
             },
+            limit: {
+              type: 'number',
+              description: `Maximum number of results to return (default: ${DEFAULT_LIMIT}, max: ${MAX_LIMIT})`,
+              minimum: 1,
+              maximum: MAX_LIMIT,
+            },
+            offset: {
+              type: 'number',
+              description: 'Number of results to skip (for pagination)',
+              minimum: 0,
+            },
           },
           required: ['query'],
+        },
+        annotations: {
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
         },
       },
     ],
@@ -168,79 +242,118 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
   try {
     switch (name) {
-      case 'create_knowledge_item': {
+      case 'kb_create_knowledge_item': {
         ensureCategoryExists(args.category);
-        const filePath = path.join(getCategoryPath(args.category), args.filename);
+        const categoryPath = getCategoryPath(args.category);
+        const filePath = sanitizePath(args.filename, categoryPath);
         await fs.writeFile(filePath, args.content, 'utf8');
         return {
           content: [
             {
               type: 'text',
-              text: `Successfully created knowledge item: ${args.filename} in ${args.category}`,
+              text: JSON.stringify({
+                success: true,
+                message: `Successfully created knowledge item: ${args.filename} in ${args.category}`,
+                category: args.category,
+                filename: args.filename,
+              }),
             },
           ],
         };
       }
 
-      case 'read_knowledge_item': {
-        const filePath = path.join(getCategoryPath(args.category), args.filename);
+      case 'kb_read_knowledge_item': {
+        const categoryPath = getCategoryPath(args.category);
+        const filePath = sanitizePath(args.filename, categoryPath);
         const content = await fs.readFile(filePath, 'utf8');
         return {
           content: [
             {
               type: 'text',
-              text: content,
+              text: JSON.stringify({
+                category: args.category,
+                filename: args.filename,
+                content: content,
+              }),
             },
           ],
         };
       }
 
-      case 'update_knowledge_item': {
-        const filePath = path.join(getCategoryPath(args.category), args.filename);
+      case 'kb_update_knowledge_item': {
+        const categoryPath = getCategoryPath(args.category);
+        const filePath = sanitizePath(args.filename, categoryPath);
         await fs.writeFile(filePath, args.content, 'utf8');
         return {
           content: [
             {
               type: 'text',
-              text: `Successfully updated knowledge item: ${args.filename} in ${args.category}`,
+              text: JSON.stringify({
+                success: true,
+                message: `Successfully updated knowledge item: ${args.filename} in ${args.category}`,
+                category: args.category,
+                filename: args.filename,
+              }),
             },
           ],
         };
       }
 
-      case 'delete_knowledge_item': {
-        const filePath = path.join(getCategoryPath(args.category), args.filename);
+      case 'kb_delete_knowledge_item': {
+        const categoryPath = getCategoryPath(args.category);
+        const filePath = sanitizePath(args.filename, categoryPath);
         await fs.unlink(filePath);
         return {
           content: [
             {
               type: 'text',
-              text: `Successfully deleted knowledge item: ${args.filename} from ${args.category}`,
+              text: JSON.stringify({
+                success: true,
+                message: `Successfully deleted knowledge item: ${args.filename} from ${args.category}`,
+                category: args.category,
+                filename: args.filename,
+              }),
             },
           ],
         };
       }
 
-      case 'list_knowledge_items': {
+      case 'kb_list_knowledge_items': {
         const categoryPath = getCategoryPath(args.category);
         const files = await fs.readdir(categoryPath);
-        const knowledgeItems = files.filter(file => file !== '.gitkeep');
+        const allItems = files.filter(file => file !== '.gitkeep');
+        
+        const limit = Math.min(args.limit || DEFAULT_LIMIT, MAX_LIMIT);
+        const offset = args.offset || 0;
+        const total = allItems.length;
+        const items = allItems.slice(offset, offset + limit);
+        
         return {
           content: [
             {
               type: 'text',
-              text: JSON.stringify(knowledgeItems, null, 2),
+              text: JSON.stringify({
+                items: items,
+                total: total,
+                limit: limit,
+                offset: offset,
+                has_more: offset + items.length < total,
+              }, null, 2),
             },
           ],
         };
       }
 
-      case 'search_knowledge': {
+      case 'kb_search_knowledge': {
         const categories = args.category ? [args.category] : CATEGORIES;
         const results = [];
+        const limit = Math.min(args.limit || DEFAULT_LIMIT, MAX_LIMIT);
+        const offset = args.offset || 0;
 
         for (const category of categories) {
           const categoryPath = getCategoryPath(category);
+          if (!fs.existsSync(categoryPath)) continue;
+          
           const files = await fs.readdir(categoryPath);
 
           for (const file of files) {
@@ -259,25 +372,40 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           }
         }
 
+        const total = results.length;
+        const paginatedResults = results.slice(offset, offset + limit);
+        
         return {
           content: [
             {
               type: 'text',
-              text: JSON.stringify(results, null, 2),
+              text: JSON.stringify({
+                items: paginatedResults,
+                total: total,
+                limit: limit,
+                offset: offset,
+                has_more: offset + paginatedResults.length < total,
+                query: args.query,
+              }, null, 2),
             },
           ],
         };
       }
 
       default:
-        throw new Error(`Unknown tool: ${name}`);
+        throw new Error(`Unknown tool: ${name}. Available tools: kb_create_knowledge_item, kb_read_knowledge_item, kb_update_knowledge_item, kb_delete_knowledge_item, kb_list_knowledge_items, kb_search_knowledge`);
     }
   } catch (error) {
     return {
       content: [
         {
           type: 'text',
-          text: `Error: ${error.message}`,
+          text: JSON.stringify({
+            error: error.message,
+            hint: error.message.includes('directory traversal') 
+              ? 'Please use a valid filename without path separators'
+              : 'Check if the file exists and you have the correct permissions',
+          }),
         },
       ],
       isError: true,
@@ -313,11 +441,17 @@ server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
   const match = uri.match(/^knowledge:\/\/([^/]+)\/(.+)$/);
 
   if (!match) {
-    throw new Error(`Invalid knowledge URI: ${uri}`);
+    throw new Error(`Invalid knowledge URI format. Expected: knowledge://category/filename`);
   }
 
   const [, category, filename] = match;
-  const filePath = path.join(getCategoryPath(category), filename);
+  
+  if (!CATEGORIES.includes(category)) {
+    throw new Error(`Invalid category: ${category}. Valid categories: ${CATEGORIES.join(', ')}`);
+  }
+
+  const categoryPath = getCategoryPath(category);
+  const filePath = sanitizePath(filename, categoryPath);
   const content = await fs.readFile(filePath, 'utf8');
 
   return {
